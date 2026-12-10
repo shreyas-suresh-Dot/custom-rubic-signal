@@ -69,6 +69,7 @@ async function complete(system: string, user: string, maxTokens: number): Promis
       return await completeWith(list[i].p, list[i].model, system, user, maxTokens);
     } catch (e) {
       last = e as Error;
+      console.error(`[llm] ${list[i].p}/${list[i].model} failed: ${last.message.slice(0, 300)}`);
       if (i + 1 < list.length) fallbacks++;
     }
   }

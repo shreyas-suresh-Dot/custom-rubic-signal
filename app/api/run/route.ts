@@ -17,11 +17,16 @@ export async function POST(req: Request) {
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (m: StreamMsg) => controller.enqueue(enc.encode(JSON.stringify(m) + "\n"));
+      const send = (m: StreamMsg) => {
+        if (m.kind === "log" && m.entry.level !== "info") console.warn(`[${m.entry.stage}] ${m.entry.msg}`);
+        else if (m.kind === "stage" && m.status === "done") console.log(`[stage] ${m.stage}: ${m.detail ?? ""}`);
+        controller.enqueue(enc.encode(JSON.stringify(m) + "\n"));
+      };
       try {
         const result = await runPipeline(input, send);
         send({ kind: "result", result });
       } catch (e) {
+        console.error("[run failed]", (e as Error).stack ?? e);
         send({ kind: "error", message: (e as Error).message });
       } finally {
         controller.close();
