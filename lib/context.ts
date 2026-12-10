@@ -17,7 +17,7 @@ interface ExaResult { url: string; title?: string; publishedDate?: string; text?
 async function exaSearch(body: Record<string, unknown>): Promise<ExaResult[]> {
   const r = await http<{ results: ExaResult[] }>("https://api.exa.ai/search", {
     method: "POST",
-    headers: { "x-api-key": process.env.EXA_API_KEY! },
+    headers: { "x-api-key": (process.env.EXA_API_KEY ?? "").trim().replace(/^["']+|["']+$/g, "") },
     body: { type: "auto", numResults: 6, contents: { text: { maxCharacters: 1200 } }, ...body },
   });
   return r.results ?? [];

@@ -33,7 +33,7 @@ export const exa: SourceAdapter = {
         calls++;
         const r = await http<{ results: R[] }>("https://api.exa.ai/search", {
           method: "POST",
-          headers: { "x-api-key": process.env.EXA_API_KEY! },
+          headers: { "x-api-key": (process.env.EXA_API_KEY ?? "").trim().replace(/^["']+|["']+$/g, "") },
           body: {
             query: q.kind === "jobs" ? `job opening: ${q.q}` : q.q,
             numResults: ctx.maxPerQuery,

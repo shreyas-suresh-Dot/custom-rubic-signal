@@ -4,13 +4,19 @@ import { z } from "zod";
 
 type Provider = "anthropic" | "gemini" | "openai" | "gateway";
 
+/** Keys pasted into dashboards often carry spaces, newlines or quotes; strip them. */
+export function cleanKey(v?: string): string | undefined {
+  const k = v?.trim().replace(/^["']+|["']+$/g, "").trim();
+  return k || undefined;
+}
+
 export function llmConfigured(): boolean {
   return Boolean(process.env.ANTHROPIC_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN);
 }
 
 const HAS: Record<Provider, () => boolean> = {
-  anthropic: () => Boolean(process.env.ANTHROPIC_API_KEY),
-  gemini: () => Boolean(process.env.GEMINI_API_KEY),
+  anthropic: () => Boolean(cleanKey(process.env.ANTHROPIC_API_KEY)),
+  gemini: () => Boolean(cleanKey(process.env.GEMINI_API_KEY)),
   openai: () => Boolean(process.env.OPENAI_API_KEY),
   gateway: () => Boolean(process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN),
 };
@@ -80,15 +86,30 @@ async function completeWith(p: Provider, model: string, system: string, user: st
   if (p === "anthropic") {
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
-      headers: { "x-api-key": process.env.ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      headers: { "x-api-key": cleanKey(process.env.ANTHROPIC_API_KEY)!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({ model, max_tokens: maxTokens, temperature: 0, system, messages: [{ role: "user", content: user }] }),
     });
     if (!res.ok) throw new Error(`Anthropic ${res.status}: ${(await res.text()).slice(0, 300)}`);
     const j = (await res.json()) as { content: { type: string; text?: string }[] };
     return j.content.map((c) => c.text ?? "").join("");
   }
-  const base = p === "gemini" ? "https://generativelanguage.googleapis.com/v1beta/openai" : p === "openai" ? process.env.OPENAI_BASE_URL || "https://api.openai.com/v1" : "https://ai-gateway.vercel.sh/v1";
-  const key = p === "gemini" ? process.env.GEMINI_API_KEY : p === "openai" ? process.env.OPENAI_API_KEY : process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN;
+  if (p === "gemini") {
+    // Native Gemini API: accepts both classic (AIza…) and newer key formats via x-goog-api-key
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "x-goog-api-key": cleanKey(process.env.GEMINI_API_KEY)!, "content-type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: user }] }],
+        generationConfig: { temperature: 0, maxOutputTokens: Math.max(maxTokens, 1024), responseMimeType: "application/json" },
+      }),
+    });
+    if (!res.ok) throw new Error(`gemini ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    const j = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    return (j.candidates?.[0]?.content?.parts ?? []).map((x) => x.text ?? "").join("");
+  }
+  const base = p === "openai" ? process.env.OPENAI_BASE_URL || "https://api.openai.com/v1" : "https://ai-gateway.vercel.sh/v1";
+  const key = p === "openai" ? process.env.OPENAI_API_KEY : process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN;
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
     headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },

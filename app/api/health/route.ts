@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { adoptVercelOidc, llmConfigured, llmJson, resetLlmBudget } from "@/lib/llm";
+import { adoptVercelOidc, cleanKey, llmConfigured, llmJson, resetLlmBudget } from "@/lib/llm";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,7 +12,12 @@ export async function GET(req: Request) {
   const out: Record<string, unknown> = {
     keys: {
       anthropic: Boolean(process.env.ANTHROPIC_API_KEY), gemini: Boolean(process.env.GEMINI_API_KEY),
-      exa: Boolean(process.env.EXA_API_KEY), gatewayOidc: Boolean(process.env.VERCEL_OIDC_TOKEN), llmConfigured: llmConfigured(),
+      exa: Boolean(process.env.EXA_API_KEY),
+      // shape checks only (never the value): helps spot a wrong key pasted into the wrong slot
+      anthropicLooksRight: cleanKey(process.env.ANTHROPIC_API_KEY)?.startsWith("sk-ant-") ?? false,
+      anthropicHadWhitespaceOrQuotes: (process.env.ANTHROPIC_API_KEY ?? "") !== (cleanKey(process.env.ANTHROPIC_API_KEY) ?? ""),
+      geminiKeyKind: (() => { const k = cleanKey(process.env.GEMINI_API_KEY) ?? ""; return !k ? "none" : k.startsWith("AIza") ? "api-key" : k.startsWith("AQ.") ? "AQ.-format (Google auth key)" : "unrecognised"; })(),
+      gatewayOidc: Boolean(process.env.VERCEL_OIDC_TOKEN), llmConfigured: llmConfigured(),
     },
   };
   const t0 = Date.now();
