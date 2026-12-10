@@ -5,15 +5,29 @@ import type { RunInput, StreamMsg } from "@/lib/types";
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
+// GET /api/run?name=…&description=…&url=… runs with defaults (handy for smoke tests); returns the same stream.
+export async function GET(req: Request) {
+  const q = new URL(req.url).searchParams;
+  const input: RunInput = {
+    companyName: q.get("name") ?? undefined, productDescription: q.get("description") ?? undefined, productUrl: q.get("url") ?? undefined,
+    windowDays: q.get("window") ? Number(q.get("window")) : undefined, force: q.get("force") === "1",
+  };
+  return stream(req, input);
+}
+
 // Streams NDJSON: log lines and stage progress, then the final result.
 export async function POST(req: Request) {
-  adoptVercelOidc(req);
   let input: RunInput;
   try {
     input = (await req.json()) as RunInput;
   } catch {
     return new Response(JSON.stringify({ error: "Invalid JSON" }), { status: 400 });
   }
+  return stream(req, input);
+}
+
+function stream(req: Request, input: RunInput) {
+  adoptVercelOidc(req);
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
