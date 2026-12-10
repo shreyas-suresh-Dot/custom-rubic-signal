@@ -270,3 +270,21 @@ describe("lenient model output", () => {
     expect(Object.values(e.companies[0].matches).map((m) => m.verdict)).toEqual(["yes", "partial", "unknown"]);
   });
 });
+
+describe("job title matching", () => {
+  it("matches roles strictly, with common abbreviations", async () => {
+    const { titleMatchesRole } = await import("@/lib/pipeline");
+    const roles = ["sales development representative", "VP of Sales", "account executive"];
+    expect(titleMatchesRole("Senior SDR (Remote)", roles)).toBe("sales development representative");
+    expect(titleMatchesRole("Vice President, Sales EMEA at Acme", roles)).toBe("VP of Sales");
+    expect(titleMatchesRole("Enterprise AE", roles)).toBe("account executive");
+    expect(titleMatchesRole("System Engineering Manager, Strategics at Everpure", roles)).toBeUndefined();
+    expect(titleMatchesRole("Senior Pre-Sales Systems Engineer", roles)).toBeUndefined();
+  });
+  it("unknown fit cannot be High", async () => {
+    const { likelihood30 } = await import("@/lib/scoring");
+    const r = likelihood30(40, 90, 100, 3, true, W);
+    expect(r.label).toBe("Medium");
+    expect(r.missing.join(" ")).toMatch(/fit 40/);
+  });
+});

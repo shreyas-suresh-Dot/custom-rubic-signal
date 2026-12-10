@@ -107,7 +107,8 @@ Leave a query list empty when it does not apply to the signal type.`;
 }
 
 // ---------- 2. Classify discovered events ----------
-export const ClassifySchema = z.object({
+const wrap = (key: string) => (v: unknown) => (Array.isArray(v) ? { [key]: v } : v);
+export const ClassifySchema = z.preprocess(wrap("items"), z.object({
   items: z.array(
     z.object({
       id: z.string(),
@@ -120,7 +121,7 @@ export const ClassifySchema = z.object({
       staffingAgency: z.boolean().default(false),
     }),
   ),
-});
+}));
 
 export function classifyPrompt(args: { productSummary: string; plan: string; events: { id: string; title: string; snippet: string; companyHint?: string; source: string }[] }) {
   return `Classify each discovered event for this product.
@@ -148,7 +149,7 @@ Return {"items":[{"id","relevant","company","domain","signalType","problemId","r
 
 // ---------- 3. Enrich companies ----------
 const vr = z.object({ verdict: verdict, reason: z.string().default("") });
-export const EnrichSchema = z.object({
+export const EnrichSchema = z.preprocess(wrap("companies"), z.object({
   companies: z.array(
     z.object({
       key: z.string(),
@@ -165,7 +166,7 @@ export const EnrichSchema = z.object({
       competitor: z.boolean().default(false),
     }),
   ),
-});
+}));
 
 export function enrichPrompt(args: { product: string; icp: string; poorFit: string[]; competitors: string[]; dims: { id: string; question: string }[]; bands: { id: string; description: string }[]; companies: { key: string; name: string; domain?: string; homepage?: string; eventTitles: string[] }[] }) {
   return `Profile each company, place it in an industry band, and judge it on each rubric dimension.

@@ -259,6 +259,23 @@ function upsertStatus(arr: SourceStatus[], s: SourceStatus) {
 // ======================================================================
 type Classified = { id: string; relevant: boolean; company?: string | null; domain?: string | null; signalType?: SignalTypeId | null; problemId?: string | null; reason: string; staffingAgency: boolean };
 
+const ROLE_ALIASES: [RegExp, string][] = [
+  [/\bsdrs?\b/g, "sales development representative"], [/\bbdrs?\b/g, "business development representative"],
+  [/\baes?\b/g, "account executive"], [/\bvp\b/g, "vice president"], [/\bcsm\b/g, "customer success manager"],
+  [/\bhr\b/g, "human resources"], [/\bsre\b/g, "site reliability engineer"], [/\bml\b/g, "machine learning"],
+];
+const STOP = new Set(["of", "the", "and", "for", "a", "an", "to", "in", "at", "senior", "sr", "jr", "junior", "lead", "remote"]);
+function roleWords(s: string) {
+  let t = s.toLowerCase();
+  for (const [re, full] of ROLE_ALIASES) t = t.replace(re, full);
+  return t.replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter((w) => w.length > 1 && !STOP.has(w));
+}
+/** A job title matches a planned role when every significant word of the role appears in the title. */
+export function titleMatchesRole(title: string, roles: string[]): string | undefined {
+  const tw = new Set(roleWords(title.replace(/ at .*$/i, "")));
+  return roles.find((r) => { const rw = roleWords(r); return rw.length > 0 && rw.every((w) => tw.has(w) || [...tw].some((x) => x.startsWith(w))); });
+}
+
 const STAFFING = /\b(staffing|recruit(ing|ment|er)s?|talent (partners|solutions)|headhunt|placement agency|on behalf of (our|a) client)\b/i;
 
 /** Job posts from job boards already name the employer and the role: classify them by rule, no AI call needed. */
@@ -273,10 +290,12 @@ function classifyJobByRule(e: RawEvent, profile: ProductProfile): Classified | n
   const rolePlan = plan.find((p) => p.type === "role_hiring") ?? toolPlan;
   if (!rolePlan) return null;
   const type: SignalTypeId = competitorHit && toolPlan ? "tool_pain_hiring" : rolePlan.type;
-  const query = e.query.replace(/^jobs:\s*/, "");
+  const roles = plan.flatMap((p) => p.queries.jobs);
+  const query = titleMatchesRole(e.title, roles);
+  if (!query && !competitorHit) return { id: e.id, relevant: false, reason: "job title does not match a planned role", staffingAgency: false };
   return {
     id: e.id, relevant: true, company, domain: null, signalType: type, problemId: (type === "tool_pain_hiring" ? toolPlan : rolePlan)?.problemIds[0] ?? null,
-    reason: competitorHit ? `Job post mentions ${competitorHit}, which suggests the team already works on this problem.` : `Open "${query}" role suggests the team this product serves is growing.`,
+    reason: competitorHit ? `Job post mentions ${competitorHit}, which suggests the team already works on this problem.` : `Open role matching "${query}" suggests the team this product serves is growing.`,
     staffingAgency: STAFFING.test(`${company} ${e.snippet.slice(0, 300)}`),
   };
 }
@@ -557,7 +576,7 @@ export async function explainLead(profile: ProductProfile, c: Company, events: S
 export async function explainMany(profile: ProductProfile, items: { company: Company; events: SignalEvent[]; score: ScoreBreakdown }[]): Promise<Record<string, Explanation>> {
   if (!items.length) return {};
   const { z } = await import("zod");
-  const schema = z.object({ leads: z.array(ExplainSchema.extend({ key: z.string() })) });
+  const schema = z.preprocess((v) => (Array.isArray(v) ? { leads: v } : v), z.object({ leads: z.array(ExplainSchema.extend({ key: z.string() })) }));
   const blocks = items.map(({ company: c, events, score: s }) => {
     const top = [...events].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)).slice(0, 5);
     return `### key=${c.key}\n${explainPrompt({

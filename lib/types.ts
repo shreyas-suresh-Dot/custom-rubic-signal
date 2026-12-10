@@ -179,6 +179,7 @@ export interface Weights {
   highAt: number; // 30-day likelihood score needed for High
   mediumAt: number; // … for Medium
   freshDays: number; // High also needs a relevant signal at most this many days old
+  highMinFit: number; // High also needs fit at least this (unknown fit cannot be High)
 }
 
 export interface FitPart {

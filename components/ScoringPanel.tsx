@@ -58,10 +58,11 @@ export function ScoringPanel({ profile, weights: w, setProfile, setWeights, rese
 
         <div className="card card-pad">
           <h4>30-day likelihood</h4>
-          <p className="hint">Likelihood = 0.5×intent + 0.35×timing + 0.15×fit. High needs the score threshold and a fresh signal. It is a prediction, not confirmed intent.</p>
+          <p className="hint">Likelihood = 0.5×intent + 0.35×timing + 0.15×fit. High needs the score threshold, a fresh signal and established fit. It is a prediction, not confirmed intent.</p>
           <Slider label="High at or above" value={w.highAt} min={30} max={90} step={1} onChange={(v) => set({ highAt: v })} fmt={(v) => String(v)} />
           <Slider label="Medium at or above" value={w.mediumAt} min={10} max={80} step={1} onChange={(v) => set({ mediumAt: Math.min(v, w.highAt - 1) })} fmt={(v) => String(v)} />
           <Slider label="High needs a signal ≤ N days old" value={w.freshDays} min={7} max={60} step={1} onChange={(v) => set({ freshDays: v })} fmt={(v) => `${v}d`} />
+          <Slider label="High needs fit at least" value={w.highMinFit} min={0} max={90} step={5} onChange={(v) => set({ highMinFit: v })} fmt={(v) => String(v)} />
         </div>
 
         <div className="card card-pad">

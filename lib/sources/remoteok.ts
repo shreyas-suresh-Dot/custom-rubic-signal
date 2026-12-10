@@ -39,7 +39,7 @@ export const remoteok: SourceAdapter = {
         if (!it.position || !it.company) continue;
         const published = it.date ?? (it.epoch ? new Date(it.epoch * 1000).toISOString() : null);
         if (!inWindow(published, ctx)) continue;
-        const hay = `${it.position} ${(it.tags ?? []).join(" ")}`.toLowerCase();
+        const hay = it.position.toLowerCase(); // match on the job title only; tags are too broad
         const hit = terms.findIndex((ws) => ws.length && ws.every((w) => hay.includes(w)));
         if (hit < 0) continue;
         events.push({

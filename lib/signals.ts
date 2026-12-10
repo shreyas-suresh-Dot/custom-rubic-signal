@@ -61,6 +61,7 @@ export const DEFAULT_WEIGHTS: Weights = {
   highAt: 60,
   mediumAt: 40,
   freshDays: 21,
+  highMinFit: 55,
 };
 
 export const FIT_DIMENSIONS = { industry: 35, size: 30, region: 20, poorFit: 15 } as const;

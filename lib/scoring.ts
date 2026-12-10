@@ -134,7 +134,7 @@ export function scoreCompany(
 
 /**
  * 30-day likelihood: driven by intent and timing (is something happening now?), with fit as a smaller factor.
- * score = 0.5·intent + 0.35·timing + 0.15·fit. High needs score ≥ highAt AND a relevant signal ≤ freshDays old.
+ * score = 0.5·intent + 0.35·timing + 0.15·fit. High needs score ≥ highAt, a relevant signal ≤ freshDays old, and fit ≥ highMinFit.
  * It is a prediction from public signals, never confirmed purchase intent.
  */
 export function likelihood30(fit: number, intent: number, timing: number, freshestDays: number | null, stacked: boolean, w: Weights) {
@@ -143,8 +143,10 @@ export function likelihood30(fit: number, intent: number, timing: number, freshe
   const missing: string[] = [];
   if (score < w.highAt) missing.push(`likelihood score ${score} < ${w.highAt}`);
   if (!fresh) missing.push(freshestDays == null ? "no relevant signal" : `freshest signal is ${Math.round(freshestDays)} days old (needs ≤ ${w.freshDays})`);
+  const minFit = w.highMinFit ?? 55;
+  if (fit < minFit) missing.push(`fit ${fit} < ${minFit}: not enough evidence the company matches the ICP`);
   if (intent < 50 && !stacked) missing.push("only one signal type, or weak intent: a second, independent signal would help");
-  const label: Window30 = score >= w.highAt && fresh ? "High" : score >= w.mediumAt ? "Medium" : "Low";
+  const label: Window30 = score >= w.highAt && fresh && fit >= minFit ? "High" : score >= w.mediumAt ? "Medium" : "Low";
   const reason = `${score}/100 = 0.5×intent ${intent} + 0.35×timing ${timing} + 0.15×fit ${fit}${freshestDays != null ? `; freshest signal ${Math.round(freshestDays)}d` : ""}`;
   return { score, label, reason, missing: label === "High" ? [] : missing };
 }
