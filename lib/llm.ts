@@ -35,7 +35,10 @@ function routes(): Route[] {
   const want = (process.env.LLM_PROVIDER || "").toLowerCase() as Provider;
   const list = order.includes(want) ? [want, ...order.filter((p) => p !== want)] : order;
   const out: Route[] = [];
-  for (const p of list.filter((x) => HAS[x]())) {
+  const direct = list.filter((x) => x !== "gateway" && HAS[x]());
+  // Use AI Gateway only when no direct key is set (or USE_AI_GATEWAY=1), so real key errors aren't masked
+  const useGateway = HAS.gateway() && (!direct.length || process.env.USE_AI_GATEWAY === "1");
+  for (const p of list.filter((x) => HAS[x]() && (x !== "gateway" || useGateway))) {
     out.push({ p, model: DEFAULT_MODEL[p] });
     if (p === "gateway") out.push({ p, model: process.env.GATEWAY_FALLBACK_MODEL || "google/gemini-3-flash" });
   }
@@ -70,16 +73,18 @@ async function complete(system: string, user: string, maxTokens: number): Promis
   const list = routes();
   if (!list.length) throw new Error("No LLM key configured");
   let last: Error | null = null;
+  const errs: string[] = [];
   for (let i = 0; i < list.length; i++) {
     try {
       return await completeWith(list[i].p, list[i].model, system, user, maxTokens);
     } catch (e) {
       last = e as Error;
       console.error(`[llm] ${list[i].p}/${list[i].model} failed: ${last.message.slice(0, 300)}`);
+      errs.push(`${list[i].p}: ${last.message.replace(/\s+/g, " ").slice(0, 160)}`);
       if (i + 1 < list.length) fallbacks++;
     }
   }
-  throw last!;
+  throw new Error(`All AI providers failed. ${errs.join(" | ")}`);
 }
 
 async function completeWith(p: Provider, model: string, system: string, user: string, maxTokens: number): Promise<string> {
