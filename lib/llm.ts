@@ -76,7 +76,18 @@ async function complete(system: string, user: string, maxTokens: number): Promis
   const errs: string[] = [];
   for (let i = 0; i < list.length; i++) {
     try {
-      return await completeWith(list[i].p, list[i].model, system, user, maxTokens);
+      // free tiers rate-limit by the minute: wait and retry up to 3 times on 429/503
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await completeWith(list[i].p, list[i].model, system, user, maxTokens);
+        } catch (e) {
+          const m = (e as Error).message;
+          if (attempt >= 3 || !/\b(429|503|529)\b|RESOURCE_EXHAUSTED|overloaded/i.test(m)) throw e;
+          const wait = Number(/retry in ([\d.]+)s/i.exec(m)?.[1] ?? 0) * 1000 || 6000 * (attempt + 1);
+          console.warn(`[llm] ${list[i].p} rate-limited, retrying in ${Math.round(wait / 1000)}s`);
+          await new Promise((r) => setTimeout(r, Math.min(wait, 30000)));
+        }
+      }
     } catch (e) {
       last = e as Error;
       console.error(`[llm] ${list[i].p}/${list[i].model} failed: ${last.message.slice(0, 300)}`);
