@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { LeadCard } from "@/components/LeadCard";
+import { LeadCard, VerifyBadge } from "@/components/LeadCard";
+import { ScoringPanel } from "@/components/ScoringPanel";
 import { download, leadsCsv, reportMarkdown, topEvent } from "@/lib/exports";
 import { buildSampleRun } from "@/lib/sample";
 import { compare, mixLift, rank, rankDelta } from "@/lib/scoring";
@@ -9,7 +10,7 @@ import type { Explanation, LogEntry, ProductProfile, RunInput, RunResult, Signal
 
 const TYPE_COLORS = ["#3b5bdb", "#1f8a5b", "#b7791f", "#9c36b5", "#0c8599", "#e8590c", "#5c7cfa", "#2b8a3e"];
 
-type Tab = "leads" | "compare" | "near" | "log" | "sources";
+type Tab = "leads" | "scoring" | "compare" | "near" | "log" | "sources";
 type Stage = { name: string; status: "start" | "done"; detail?: string };
 type PolicyRow = { id: SourceId; policy: { name: string; access: string; terms: string; auth: string; notes: string }; available: boolean; supportsBacktest: boolean };
 
@@ -149,6 +150,15 @@ export default function Page() {
     else setExplanations((x) => ({ ...x, [key]: j as Explanation }));
   }
 
+  async function reverify(key: string) {
+    if (!run) return;
+    const c = run.companies.find((x) => x.key === key)!;
+    const evs = run.events.filter((e) => e.companyKey === key);
+    const res = await fetch("/api/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ companyName: c.name, events: evs }) });
+    const map = (await res.json()) as Record<string, NonNullable<RunResult["events"][number]["verification"]>>;
+    setRun({ ...run, events: run.events.map((e) => (map[e.id] ? { ...e, verification: map[e.id], reliability: map[e.id].status === "dead" && e.verification?.status !== "dead" ? Math.round(e.reliability * 50) / 100 : e.reliability } : e)) });
+  }
+
   const setPlan = (i: number, patch: Partial<ProductProfile["signalPlan"][number]>) =>
     setProfile((p) => (p ? { ...p, signalPlan: p.signalPlan.map((s, j) => (j === i ? { ...s, ...patch } : s)) } : p));
 
@@ -253,22 +263,7 @@ export default function Page() {
                 {profile.rubric.adjustments.length > 0 && <p className="hint">Bounded by code: {profile.rubric.adjustments.join("; ")}.</p>}
               </div>
               <div className="section">
-                <h3>Signal plan <button className="btn small" onClick={() => setProfile(structuredClone(run!.profile))}>Reset</button></h3>
-                {profile.signalPlan.map((p, i) => (
-                  <div key={p.type} className={`plan-item${p.enabled ? "" : " off"}`}>
-                    <div className="t"><input type="checkbox" checked={p.enabled} onChange={(e) => setPlan(i, { enabled: e.target.checked })} />{SIGNAL_BY_ID[p.type].label}</div>
-                    <div className="r">{p.rationale}</div>
-                    <div className="slider"><span>Relevance</span><input type="range" min={0} max={1} step={0.05} value={p.relevance} onChange={(e) => setPlan(i, { relevance: Number(e.target.value) })} /><span className="num">{p.relevance.toFixed(2)}</span></div>
-                    <div className="slider"><span>Half-life</span><input type="range" min={7} max={120} step={1} value={p.halfLifeDays} onChange={(e) => setPlan(i, { halfLifeDays: Number(e.target.value) })} /><span className="num">{p.halfLifeDays}d</span></div>
-                  </div>
-                ))}
-              </div>
-              <div className="section">
-                <h3>Weights <button className="btn small" onClick={() => setWeights(DEFAULT_WEIGHTS)}>Reset</button></h3>
-                {([["fit", "Fit", 0, 1], ["intent", "Intent", 0, 1], ["timing", "Timing", 0, 1], ["stackBonus", "Stack bonus", 0, 0.5], ["unknownPrior", "Unknown prior", 0, 1], ["diminishing", "Repeat factor", 0, 1]] as const).map(([k, label, lo, hi]) => (
-                  <div className="slider" key={k}><span>{label}</span><input type="range" min={lo} max={hi} step={0.05} value={weights[k]} onChange={(e) => setWeights({ ...weights, [k]: Number(e.target.value) })} /><span className="num">{weights[k].toFixed(2)}</span></div>
-                ))}
-                <p className="hint">Score = fit × {weights.fit} + intent × {weights.intent} + timing × {weights.timing} − penalty. Rankings update instantly.</p>
+                <button className="btn primary" style={{ width: "100%" }} onClick={() => setTab("scoring")}>Edit scoring: weights, rubric, 30-day thresholds</button>
               </div>
             </>
           )}
@@ -311,6 +306,7 @@ export default function Page() {
           {(run || stages.length > 0) && (
             <div className="tabs">
               {run && <button className={`tab${tab === "leads" ? " on" : ""}`} onClick={() => setTab("leads")}>Leads<span className="count">{ranked?.leads.length}</span></button>}
+              {run && <button className={`tab${tab === "scoring" ? " on" : ""}`} onClick={() => setTab("scoring")}>Scoring</button>}
               {run && <button className={`tab${tab === "compare" ? " on" : ""}`} onClick={() => setTab("compare")}>Compare<span className="count">{picked.length}/2</span></button>}
               {run && <button className={`tab${tab === "near" ? " on" : ""}`} onClick={() => setTab("near")}>Near-misses<span className="count">{(ranked?.nearMisses.length ?? 0) + run.excluded.length}</span></button>}
               <button className={`tab${tab === "log" ? " on" : ""}`} onClick={() => setTab("log")}>Run log</button>
@@ -375,11 +371,12 @@ export default function Page() {
                         </td>
                         {!solo && <td className="num">{lifts[l.companyKey] ? <span className={lifts[l.companyKey].lift > 0 ? "delta up" : "delta"} title={`Best single signal: ${SHORT_LABEL[lifts[l.companyKey].bestType!]} (${lifts[l.companyKey].bestSingle})`}>{lifts[l.companyKey].lift > 0 ? `+${lifts[l.companyKey].lift}` : "0"}</span> : "—"}</td>}
                         <td className="num">{l.score.confidence.score}</td>
-                        <td><span className={`chip ${l.score.window30d}`}>{l.score.window30d}</span></td>
+                        <td title={l.score.likelihood.reason + (l.score.likelihood.missingForHigh.length ? `\nMissing for High: ${l.score.likelihood.missingForHigh.join("; ")}` : "")}><span className={`chip ${l.score.window30d}`}>{l.score.window30d}</span><div className="sig-meta">{l.score.likelihood.score}/100</div></td>
                         <td>
                           {t ? (<>
-                            <div className="sig-title" title={t.title}>{t.title}</div>
-                            <div className="sig-meta">{SIGNAL_BY_ID[t.type].label} · {t.publishedAt.slice(0, 10)} · <a href={t.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>{t.source}</a></div>
+                            <a className="sig-title siglink" href={t.url} target="_blank" rel="noreferrer" title={`${t.title}\n${t.url}`} onClick={(e) => e.stopPropagation()}>{t.title} ↗</a>
+                            <div className="sig-meta">{SIGNAL_BY_ID[t.type].label} · {t.publishedAt.slice(0, 10)} · {t.foundVia?.split(" · ")[0] ?? t.source}</div>
+                            <VerifyBadge v={t.verification} />
                           </>) : "—"}
                         </td>
                         <td onClick={(e) => e.stopPropagation()}>
@@ -392,6 +389,11 @@ export default function Page() {
               </table>
               <p className="hint" style={{ marginTop: 8 }}>* Likelihood of evaluating a solution within 30 days. A prediction from public signals, not confirmed purchase intent. Click a row for the evidence trail.</p>
             </>
+          )}
+
+          {tab === "scoring" && run && profile && (
+            <ScoringPanel profile={profile} weights={weights} setProfile={setProfile} setWeights={setWeights}
+              resetProfile={() => setProfile(structuredClone(run.profile))} resetWeights={() => setWeights(run.weights)} />
           )}
 
           {tab === "compare" && run && ranked && (() => {
@@ -488,6 +490,7 @@ export default function Page() {
           sample={run.sample}
           onClose={() => setOpen(null)}
           onExplain={() => explain(openLead.companyKey)}
+          onReverify={() => reverify(openLead.companyKey)}
         />
       )}
     </>

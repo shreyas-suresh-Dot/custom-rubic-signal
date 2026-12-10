@@ -85,7 +85,9 @@ export function buildSampleRun(now = new Date()): RunResult {
   let n = 0;
   const ev = (key: string, type: SignalTypeId, days: number, title: string, source: SourceId, reason: string, extra: Partial<SignalEvent> = {}): SignalEvent => ({
     id: `sample-${++n}`, companyKey: key, type, title, url: `https://example.com/sample/${n}`, snippet: "Synthetic event for the demo.", source,
-    publishedAt: ago(days), discoveredAt: asOf, repost: false, reliability: SOURCE_RELIABILITY[source], relevanceReason: reason, polarity: SIGNAL_BY_ID[type].polarity, ...extra,
+    publishedAt: ago(days), discoveredAt: asOf, repost: false, reliability: SOURCE_RELIABILITY[source], relevanceReason: reason, polarity: SIGNAL_BY_ID[type].polarity,
+    foundVia: `${{ ats: "Company job board", remotive: "Remotive jobs API", remoteok: "Remote OK jobs API", gdelt: "GDELT news API", exa: "Exa search", hn: "Hacker News (Algolia API)", website: "Company website" }[source]} · sample search`,
+    verification: { status: "not_checked", note: "Synthetic sample link", checkedAt: asOf }, ...extra,
   });
   const events: SignalEvent[] = [
     ev("d:northwind-growth.example", "role_hiring", 4, "Sales Development Representative (x3) — company job board", "ats", "Three SDR roles at once suggests outbound is being scaled by headcount."),

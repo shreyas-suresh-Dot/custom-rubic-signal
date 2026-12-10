@@ -1,7 +1,17 @@
 "use client";
 import { useState } from "react";
 import { SHORT_LABEL, SIGNAL_BY_ID } from "@/lib/signals";
-import type { Company, Explanation, Lead, ProductProfile, SignalEvent } from "@/lib/types";
+import type { Company, Explanation, Lead, ProductProfile, SignalEvent, Verification } from "@/lib/types";
+
+const V_LABEL: Record<Verification["status"], string> = {
+  verified: "✓ verified", live: "link live", dead: "dead link", unreachable: "couldn't check", not_checked: "not checked",
+};
+
+/** Shows whether the app opened the signal's link and found the company on that page. */
+export function VerifyBadge({ v }: { v?: Verification }) {
+  if (!v) return <span className="vbadge none" title="Not checked yet. Use Re-check links on the lead card.">not checked yet</span>;
+  return <span className={`vbadge ${v.status}`} title={`${v.note}\nChecked ${v.checkedAt.slice(0, 16).replace("T", " ")} UTC`}>{V_LABEL[v.status]}</span>;
+}
 
 const fmt = (iso: string) => iso.slice(0, 10);
 
@@ -45,13 +55,14 @@ export function Timeline({ events, asOf, windowDays }: { events: SignalEvent[]; 
 
 export function LeadCard(props: {
   lead: Lead; company: Company; events: SignalEvent[]; profile: ProductProfile; explanation?: Explanation;
-  asOf: string; windowDays: number; delta?: number | null; baselineLabel?: string; onClose: () => void; onExplain?: () => Promise<void>; sample?: boolean;
+  asOf: string; windowDays: number; delta?: number | null; baselineLabel?: string; onClose: () => void; onExplain?: () => Promise<void>; onReverify?: () => Promise<void>; sample?: boolean;
 }) {
   const { lead, company: c, events, explanation: ex, asOf } = props;
   const s = lead.score;
   const byId = new Map(events.map((e) => [e.id, e]));
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [checking, setChecking] = useState(false);
   const evs = [...events].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
   const contribById = new Map([...s.intent.contributions, ...s.negative.contributions].map((x) => [x.eventId, x]));
 
@@ -80,6 +91,12 @@ export function LeadCard(props: {
             <div className="scorecell"><div className="v">{s.intent.score}</div><div className="l">Intent{s.intent.stacked ? " (stacked)" : ""}</div></div>
             <div className="scorecell"><div className="v">{s.timing.score}</div><div className="l">Timing{s.timing.freshestDays != null ? ` · ${Math.round(s.timing.freshestDays)}d` : ""}</div></div>
             <div className="scorecell"><div className="v">{s.confidence.score}</div><div className="l">Confidence</div></div>
+          </div>
+
+          <div className={`likely ${s.window30d}`}>
+            <b>{s.window30d} likelihood of evaluating within 30 days</b> <span className="num">({s.likelihood.score}/100)</span>
+            <div className="sig-meta">{s.likelihood.reason}. This is a prediction from public signals, not confirmed purchase intent.</div>
+            {s.likelihood.missingForHigh.length > 0 && <div className="sig-meta">Missing for High: {s.likelihood.missingForHigh.join("; ")}.</div>}
           </div>
 
           <h4>Evidence trail</h4>
@@ -134,24 +151,32 @@ export function LeadCard(props: {
           <h4>Signal timeline</h4>
           <Timeline events={events} asOf={asOf} windowDays={props.windowDays} />
 
-          <h4>Signals ({evs.length})</h4>
-          <table className="mini">
-            <thead><tr><th>Date</th><th>Signal</th><th>Source</th><th>Points</th></tr></thead>
+          <div className="btns" style={{ alignItems: "center", justifyContent: "space-between", marginTop: 18 }}>
+            <h4 style={{ margin: 0 }}>Signals ({evs.length}): where each one came from</h4>
+            {props.onReverify && !props.sample && (
+              <button className="btn small" disabled={checking} onClick={async () => { setChecking(true); try { await props.onReverify!(); } finally { setChecking(false); } }}>{checking ? "Checking links…" : "Re-check links"}</button>
+            )}
+          </div>
+          <table className="mini" style={{ marginTop: 8 }}>
+            <thead><tr><th>Date</th><th>Signal (opens the source)</th><th>Found via</th><th>Link check</th><th>Points</th></tr></thead>
             <tbody>
               {evs.map((e) => (
                 <tr key={e.id}>
                   <td className="n" style={{ textAlign: "left" }}>{fmt(e.publishedAt)}{e.repost && <div className="sig-meta">repost; first seen {fmt(e.firstSeenAt ?? e.publishedAt)}</div>}</td>
                   <td>
                     {e.polarity === -1 && <span className="chip neg" style={{ marginRight: 4 }}>negative</span>}
-                    <a href={e.url} target="_blank" rel="noreferrer">{e.title}</a>
-                    <div className="sig-meta">{SIGNAL_BY_ID[e.type].label} · {e.relevanceReason}</div>
+                    <a href={e.url} target="_blank" rel="noreferrer" className="siglink">{e.title} ↗</a>
+                    <div className="sig-meta url">{e.url}</div>
+                    <div className="sig-meta">{SIGNAL_BY_ID[e.type].label} · <i>Our reading:</i> {e.relevanceReason}</div>
                   </td>
-                  <td>{e.source}</td>
+                  <td className="sig-meta" style={{ minWidth: 140 }}>{e.foundVia ?? e.source}<div>found {fmt(e.discoveredAt)}</div></td>
+                  <td><VerifyBadge v={e.verification} />{e.verification && <div className="sig-meta">{e.verification.note}</div>}</td>
                   <td className="n">{contribById.get(e.id) ? (contribById.get(e.id)!.polarity === -1 ? "−" : "") + contribById.get(e.id)!.value.toFixed(3) : "—"}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          <p className="hint">“✓ verified” means the app opened the link and found {c.name} on the page. “link live” means the page loads, but the name wasn&apos;t found in its text, often because the page loads with JavaScript. Open the link to confirm.</p>
 
           {ex ? (
             <>

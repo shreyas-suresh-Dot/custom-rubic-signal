@@ -77,12 +77,25 @@ describe("scoring", () => {
     const d = rankDelta(all, jobs);
     expect(Object.values(d).some((v) => v !== 0)).toBe(true);
   });
-  it("labels the 30-day window as High only with high score, fresh timing and confidence", () => {
+  it("labels High only with a likelihood score at the threshold and a fresh signal", () => {
     const { leads } = rank(run.companies, run.events, run.profile, W, run.asOf);
+    expect(leads.some((l) => l.score.window30d === "High")).toBe(true);
     for (const l of leads) if (l.score.window30d === "High") {
-      expect(l.score.total).toBeGreaterThanOrEqual(65);
-      expect(l.score.timing.score).toBeGreaterThanOrEqual(65);
-    }
+      expect(l.score.likelihood.score).toBeGreaterThanOrEqual(W.highAt);
+      expect(l.score.timing.freshestDays!).toBeLessThanOrEqual(W.freshDays);
+      expect(l.score.likelihood.missingForHigh).toEqual([]);
+    } else expect(l.score.likelihood.missingForHigh.length).toBeGreaterThan(0);
+  });
+  it("30-day thresholds are adjustable", () => {
+    const strict = rank(run.companies, run.events, run.profile, { ...W, highAt: 99, freshDays: 1 }, run.asOf).leads;
+    expect(strict.some((l) => l.score.window30d === "High")).toBe(false);
+  });
+  it("likelihood formula: 0.5 intent + 0.35 timing + 0.15 fit", async () => {
+    const { likelihood30 } = await import("@/lib/scoring");
+    const r = likelihood30(80, 70, 100, 5, true, W);
+    expect(r.score).toBe(Math.round(0.5 * 70 + 0.35 * 100 + 0.15 * 80));
+    expect(r.label).toBe("High");
+    expect(likelihood30(80, 70, 30, 40, true, W).label).toBe("Medium"); // stale: not High
   });
   it("size verdict handles ranges", () => {
     const icp = { ...run.profile.icp, sizeMin: 15, sizeMax: 300 };

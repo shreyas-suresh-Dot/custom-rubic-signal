@@ -13,14 +13,14 @@ export function topEvent(events: SignalEvent[], lead: Lead): SignalEvent | undef
 }
 
 export function leadsCsv(leads: Lead[], companies: Company[], events: SignalEvent[], ex: Record<string, Explanation>) {
-  const head = ["rank", "company", "domain", "domain_status", "industry_band", "score", "fit", "intent", "timing", "confidence", "likelihood_30d_prediction", "top_signal", "top_signal_date", "top_signal_source_link", "all_signals", "why_fit", "why_now", "evidence", "inferences", "outreach_angle", "buyer_role"];
+  const head = ["rank", "company", "domain", "domain_status", "industry_band", "score", "fit", "intent", "timing", "confidence", "likelihood_30d_prediction", "likelihood_score", "top_signal", "top_signal_date", "top_signal_source_link", "top_signal_found_via", "top_signal_link_check", "all_signals", "why_fit", "why_now", "evidence", "inferences", "outreach_angle", "buyer_role"];
   const rows = leads.map((l) => {
     const c = companies.find((x) => x.key === l.companyKey)!;
     const t = topEvent(events, l);
     const e = ex[l.companyKey];
     const all = events.filter((x) => x.companyKey === l.companyKey).map((x) => `${x.publishedAt.slice(0, 10)} ${SIGNAL_BY_ID[x.type].label}: ${x.title} <${x.url}>`).join(" | ");
-    return [l.rank, c.name, c.domain ?? "", c.domainStatus, c.band ?? "", l.score.total, l.score.fit.score, l.score.intent.score, l.score.timing.score, l.score.confidence.score, l.score.window30d,
-      t ? `${SIGNAL_BY_ID[t.type].label}: ${t.title}` : "", t?.publishedAt.slice(0, 10) ?? "", t?.url ?? "", all,
+    return [l.rank, c.name, c.domain ?? "", c.domainStatus, c.band ?? "", l.score.total, l.score.fit.score, l.score.intent.score, l.score.timing.score, l.score.confidence.score, l.score.window30d, l.score.likelihood.score,
+      t ? `${SIGNAL_BY_ID[t.type].label}: ${t.title}` : "", t?.publishedAt.slice(0, 10) ?? "", t?.url ?? "", t?.foundVia ?? "", t?.verification ? `${t.verification.status}: ${t.verification.note}` : "not checked", all,
       e?.whyFit.join(" ") ?? "", e?.whyNow.join(" ") ?? "", e?.evidence.map((x) => x.text).join(" ") ?? "", e?.inferences.join(" ") ?? "", e?.angle ?? "", e?.buyerRole ?? ""].map(esc).join(",");
   });
   return [head.join(","), ...rows].join("\n");
@@ -44,8 +44,8 @@ export function reportMarkdown(run: RunResult, leads: Lead[], ex: Record<string,
     const e = ex[l.companyKey];
     const evs = run.events.filter((x) => x.companyKey === l.companyKey).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
     lines.push(`\n## ${l.rank}. ${c.name}${c.domain ? ` (${c.domain})` : ""}`);
-    lines.push(`Score **${l.score.total}** (fit ${l.score.fit.score}, intent ${l.score.intent.score}, timing ${l.score.timing.score}) · confidence ${l.score.confidence.score} · 30-day likelihood: **${l.score.window30d}** (prediction)`);
-    lines.push(`\n**Signals**\n${evs.map((x) => `- ${x.publishedAt.slice(0, 10)} · ${SIGNAL_BY_ID[x.type].label}: [${x.title}](${x.url})`).join("\n")}`);
+    lines.push(`Score **${l.score.total}** (fit ${l.score.fit.score}, intent ${l.score.intent.score}, timing ${l.score.timing.score}) · confidence ${l.score.confidence.score} · 30-day likelihood: **${l.score.window30d}** (${l.score.likelihood.score}/100, prediction)`);
+    lines.push(`\n**Signals**\n${evs.map((x) => `- ${x.publishedAt.slice(0, 10)} · ${SIGNAL_BY_ID[x.type].label}: [${x.title}](${x.url}) · found via ${x.foundVia ?? x.source} · link check: ${x.verification?.status ?? "not checked"}`).join("\n")}`);
     if (e) {
       lines.push(`\n**Why it fits:** ${e.whyFit.join(" ")}`);
       lines.push(`\n**Why now:** ${e.whyNow.join(" ")}`);

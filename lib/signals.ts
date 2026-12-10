@@ -58,6 +58,9 @@ export const DEFAULT_WEIGHTS: Weights = {
   diminishing: 0.6,
   intentSaturation: 1.0,
   negativePenalty: 30,
+  highAt: 60,
+  mediumAt: 40,
+  freshDays: 21,
 };
 
 export const FIT_DIMENSIONS = { industry: 35, size: 30, region: 20, poorFit: 15 } as const;

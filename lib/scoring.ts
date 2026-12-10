@@ -119,6 +119,7 @@ export function scoreCompany(
   notes.push(`${distinctSources} independent source${distinctSources === 1 ? "" : "s"}`);
   notes.push(c.domainStatus === "verified" ? "Domain verified" : c.domainStatus === "inferred" ? "Domain inferred, not verified" : "Domain unknown");
 
+  const like = likelihood30(fit.score, round(intent), timing, freshest, stacked, w);
   return {
     fit,
     intent: { score: round(intent), raw: round(raw, 3), stacked, distinctTypes, contributions: positives, byType: intentByType },
@@ -126,14 +127,26 @@ export function scoreCompany(
     negative: { penalty, contributions: negatives },
     total,
     confidence: { score: conf, notes },
-    window30d: window30(total, timing, conf),
+    likelihood: { score: like.score, reason: like.reason, missingForHigh: like.missing },
+    window30d: like.label,
   };
 }
 
-export function window30(total: number, timing: number, confidence: number): Window30 {
-  if (total >= 65 && timing >= 65 && confidence >= 50) return "High";
-  if (total >= 50 && timing >= 30) return "Medium";
-  return "Low";
+/**
+ * 30-day likelihood: driven by intent and timing (is something happening now?), with fit as a smaller factor.
+ * score = 0.5·intent + 0.35·timing + 0.15·fit. High needs score ≥ highAt AND a relevant signal ≤ freshDays old.
+ * It is a prediction from public signals, never confirmed purchase intent.
+ */
+export function likelihood30(fit: number, intent: number, timing: number, freshestDays: number | null, stacked: boolean, w: Weights) {
+  const score = round(0.5 * intent + 0.35 * timing + 0.15 * fit);
+  const fresh = freshestDays != null && freshestDays <= w.freshDays;
+  const missing: string[] = [];
+  if (score < w.highAt) missing.push(`likelihood score ${score} < ${w.highAt}`);
+  if (!fresh) missing.push(freshestDays == null ? "no relevant signal" : `freshest signal is ${Math.round(freshestDays)} days old (needs ≤ ${w.freshDays})`);
+  if (intent < 50 && !stacked) missing.push("only one signal type, or weak intent: a second, independent signal would help");
+  const label: Window30 = score >= w.highAt && fresh ? "High" : score >= w.mediumAt ? "Medium" : "Low";
+  const reason = `${score}/100 = 0.5×intent ${intent} + 0.35×timing ${timing} + 0.15×fit ${fit}${freshestDays != null ? `; freshest signal ${Math.round(freshestDays)}d` : ""}`;
+  return { score, label, reason, missing: label === "High" ? [] : missing };
 }
 
 export interface RankOptions extends ScoreOptions {

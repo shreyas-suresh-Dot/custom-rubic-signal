@@ -8,6 +8,7 @@ import { DISCOVERY_SOURCES, evId, type SourceQuery } from "./sources";
 import { findAtsJobs, matchRoles } from "./sources/ats";
 import { gatherContext } from "./context";
 import { normalizeRubric } from "./rubric";
+import { verifyEvents } from "./verify";
 import { companyKey, hashString, htmlToText, lintAll, normTitle, normalizeDomain, normalizeName } from "./text";
 import type {
   Company, Explanation, ICP, LogEntry, NearMiss, ProductProfile, RawEvent, RunInput, RunResult,
@@ -15,6 +16,7 @@ import type {
 } from "./types";
 
 const DAY = 86_400_000;
+const SOURCE_NAMES: Record<string, string> = { hn: "Hacker News (Algolia API)", remotive: "Remotive jobs API", remoteok: "Remote OK jobs API", gdelt: "GDELT news API", exa: "Exa search", ats: "Company job board", website: "Company website" };
 const RUN_BUDGET_MS = Number(process.env.RUN_BUDGET_MS || 230_000); // leave headroom under Vercel's 300s limit
 let runStarted = Date.now();
 const timeLeft = () => RUN_BUDGET_MS - (Date.now() - runStarted);
@@ -112,6 +114,18 @@ export async function runPipeline(input: RunInput, emit: Emit = () => {}): Promi
     for (const x of pack) if (!explanations[x.c.key]) explanations[x.c.key] = templateExplanation(profile, x.c, x.ev, x.l.score);
     return top.length;
   }, (n) => `${n} leads explained`);
+
+  // ---------- 8. Verify the links behind the top leads' signals ----------
+  if (timeLeft() > 15_000) {
+    await stage("Verify links", async () => {
+      const keys = new Set(ranked.leads.slice(0, 10).map((l) => l.companyKey));
+      const evs = events.filter((e) => keys.has(e.companyKey)).sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+      const n = await verifyEvents(evs, (k) => companies.find((c) => c.key === k)?.name ?? "", 40);
+      const counts = evs.reduce((m, e) => (e.verification ? { ...m, [e.verification.status]: (m[e.verification.status] ?? 0) + 1 } : m), {} as Record<string, number>);
+      say("verify", `Checked ${n} signal links: ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(", ")}`);
+      return n;
+    }, (n) => `${n} links checked`);
+  } else say("verify", "Skipped link verification to stay inside the time limit; use Re-check links on a lead card", "warn");
 
   const result: RunResult = {
     runId: `run_${cacheKey}_${Date.now().toString(36)}`,
@@ -306,6 +320,7 @@ async function classifyAndResolve(raw: RawEvent[], profile: ProductProfile, say:
       id: r.id, companyKey: key, type: c.signalType, problemId: c.problemId ?? undefined, title: r.title, url: r.url, snippet: r.snippet,
       source: r.source, publishedAt: r.publishedAt!, discoveredAt: r.discoveredAt, repost: false, reliability: SOURCE_RELIABILITY[r.source],
       relevanceReason: c.reason, polarity: SIGNAL_BY_ID[c.signalType].polarity,
+      foundVia: `${SOURCE_NAMES[r.source]} · search ${r.query.replace(/^(\w+):\s*/, '$1 "')}"`,
     });
   }
   say("classify", `${events.length} relevant events kept, ${dropped} dropped as irrelevant or unattributable${staffing ? `, ${staffing} from staffing agencies flagged` : ""}`);
@@ -484,6 +499,7 @@ async function enrich(
           id: evId("ats", j.url), companyKey: c.key, type: "role_hiring", title: `${j.title} (company job board)`, url: j.url, snippet: `Listed on ${c.name}'s ${j.board} job board.`,
           source: "ats", publishedAt: j.publishedAt!, discoveredAt: new Date().toISOString(), repost: false, reliability: SOURCE_RELIABILITY.ats,
           relevanceReason: "Open role on the company's own job board that matches the product's buyer/user team.", polarity: 1,
+          foundVia: `${c.name}'s own job board (${r.board.split(":")[0]}) · title matched a planned role`,
         });
       }
     });

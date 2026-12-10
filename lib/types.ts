@@ -138,6 +138,15 @@ export interface SignalEvent {
   reliability: number; // 0..1, per source
   relevanceReason: string; // LLM's reason the event matters for this product (inference)
   polarity: 1 | -1;
+  foundVia?: string; // provenance: which source and which search found it
+  verification?: Verification;
+}
+
+export interface Verification {
+  status: "verified" | "live" | "dead" | "unreachable" | "not_checked";
+  note: string;
+  checkedAt: string;
+  httpStatus?: number;
 }
 
 export type Verdict = "yes" | "partial" | "no" | "unknown";
@@ -167,6 +176,9 @@ export interface Weights {
   diminishing: number; // each extra event of the same type is multiplied by this^k
   intentSaturation: number; // raw intent that maps to ~63% of max
   negativePenalty: number; // max points removed by negative signals
+  highAt: number; // 30-day likelihood score needed for High
+  mediumAt: number; // … for Medium
+  freshDays: number; // High also needs a relevant signal at most this many days old
 }
 
 export interface FitPart {
@@ -201,6 +213,7 @@ export interface ScoreBreakdown {
   negative: { penalty: number; contributions: Contribution[] };
   total: number;
   confidence: { score: number; notes: string[] };
+  likelihood: { score: number; reason: string; missingForHigh: string[] };
   window30d: Window30;
 }
 
