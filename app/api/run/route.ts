@@ -38,6 +38,9 @@ function stream(req: Request, input: RunInput) {
       };
       try {
         const result = await runPipeline(input, send);
+        const { rank } = await import("@/lib/scoring");
+        const top = rank(result.companies, result.events, result.profile, result.weights, result.asOf, result.rankOptions).leads.slice(0, 5);
+        console.log(`[result] ${result.profile.name}: ${top.map((l) => { const c = result.companies.find((x) => x.key === l.companyKey)!; return `${c.name} ${l.score.total} (${l.score.window30d})`; }).join(" | ")} · ${result.stats.seconds}s, ${result.stats.llmCalls} AI calls`);
         send({ kind: "result", result });
       } catch (e) {
         console.error("[run failed]", (e as Error).stack ?? e);
