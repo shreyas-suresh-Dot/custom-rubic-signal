@@ -41,18 +41,21 @@ function routes(): Route[] {
   for (const p of list.filter((x) => HAS[x]() && (x !== "gateway" || useGateway))) {
     out.push({ p, model: DEFAULT_MODEL[p] });
     if (p === "gateway") out.push({ p, model: process.env.GATEWAY_FALLBACK_MODEL || "google/gemini-3-flash" });
+    // Gemini retires older models for new keys; fall through newer ones (a 404 costs ~100ms)
+    if (p === "gemini" && !process.env.GEMINI_MODEL) for (const m of ["gemini-3-flash", "gemini-3.5-flash-lite"]) out.push({ p, model: m });
   }
   return out;
 }
 
 const DEFAULT_MODEL: Record<Provider, string> = {
   anthropic: process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5",
-  gemini: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+  gemini: process.env.GEMINI_MODEL || "gemini-3.5-flash",
   openai: process.env.OPENAI_MODEL || "gpt-4.1-mini",
   gateway: process.env.GATEWAY_MODEL || "anthropic/claude-sonnet-5.5",
 };
 
 let fallbacks = 0;
+const deadModels = new Set<string>();
 export function llmFallbackCount() {
   return fallbacks;
 }
@@ -75,6 +78,7 @@ async function complete(system: string, user: string, maxTokens: number): Promis
   let last: Error | null = null;
   const errs: string[] = [];
   for (let i = 0; i < list.length; i++) {
+    if (deadModels.has(`${list[i].p}/${list[i].model}`)) continue;
     try {
       // free tiers rate-limit by the minute: wait and retry up to 3 times on 429/503
       for (let attempt = 0; ; attempt++) {
@@ -90,6 +94,7 @@ async function complete(system: string, user: string, maxTokens: number): Promis
       }
     } catch (e) {
       last = e as Error;
+      if (/\b404\b/.test(last.message)) deadModels.add(`${list[i].p}/${list[i].model}`);
       console.error(`[llm] ${list[i].p}/${list[i].model} failed: ${last.message.slice(0, 300)}`);
       errs.push(`${list[i].p}: ${last.message.replace(/\s+/g, " ").slice(0, 160)}`);
       if (i + 1 < list.length) fallbacks++;
