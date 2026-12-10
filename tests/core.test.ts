@@ -221,3 +221,18 @@ describe("signal mixer", () => {
     expect(solo).not.toContain("d:brightline-demand.example");
   });
 });
+
+describe("LLM output parsing", () => {
+  it("takes the first complete JSON value and ignores trailing text", async () => {
+    const { extractJson } = await import("@/lib/llm");
+    expect(extractJson('{"a":1,"b":"x}y"}\n{"c":2} trailing')).toEqual({ a: 1, b: "x}y" });
+    expect(extractJson('```json\n[1,2]\n```')).toEqual([1, 2]);
+    expect(() => extractJson('{"a":[1,2')).toThrow(/cut off/);
+  });
+  it("coerces sizes written as text", async () => {
+    const { EnrichSchema } = await import("@/lib/prompts");
+    const base = { key: "k", matches: {} };
+    const r = EnrichSchema.parse({ companies: [{ ...base, sizeEstimate: "51-200" }, { ...base, sizeEstimate: "~80 employees" }, { ...base, sizeEstimate: "1,200" }, { ...base, sizeEstimate: "unknown" }] });
+    expect(r.companies.map((c) => c.sizeEstimate)).toEqual([126, 80, 1200, null]);
+  });
+});

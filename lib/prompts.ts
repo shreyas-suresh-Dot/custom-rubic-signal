@@ -3,7 +3,15 @@ import { z } from "zod";
 import { SIGNAL_IDS, SIGNAL_LIBRARY } from "./signals";
 
 const verdict = z.enum(["yes", "partial", "no", "unknown"]);
-const nnum = z.union([z.number(), z.null()]).optional().transform((v) => (v == null ? null : v));
+// numbers may come back as text ("51-200", "~80 employees", "1,200"): take the midpoint of a range, else the first number
+const nnum = z.union([z.number(), z.string(), z.null()]).optional().transform((v) => {
+  if (v == null) return null;
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  const nums = (v.replace(/,/g, "").match(/\d+(\.\d+)?/g) ?? []).map(Number);
+  if (!nums.length) return null;
+  const k = /\bk\b/i.test(v) ? 1000 : 1;
+  return Math.round((nums.length >= 2 ? (nums[0] + nums[1]) / 2 : nums[0]) * k);
+});
 const strArr = z.array(z.string()).default([]);
 
 // ---------- 1. Understand ----------

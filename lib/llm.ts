@@ -159,13 +159,29 @@ async function completeWith(p: Provider, model: string, system: string, user: st
   return j.choices[0]?.message?.content ?? "";
 }
 
-function extractJson(s: string): unknown {
+/** Take the first complete JSON value in the text (models sometimes add text or a second object after it). */
+export function extractJson(s: string): unknown {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(s);
   const body = fenced ? fenced[1] : s;
   const start = body.search(/[[{]/);
-  const end = Math.max(body.lastIndexOf("}"), body.lastIndexOf("]"));
-  if (start < 0 || end < start) throw new Error("No JSON in model output");
-  return JSON.parse(body.slice(start, end + 1));
+  if (start < 0) throw new Error("No JSON in model output");
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < body.length; i++) {
+    const ch = body[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") {
+      depth--;
+      if (depth === 0) return JSON.parse(body.slice(start, i + 1));
+    }
+  }
+  throw new Error("Model output JSON was cut off");
 }
 
 const SYSTEM_BASE =
