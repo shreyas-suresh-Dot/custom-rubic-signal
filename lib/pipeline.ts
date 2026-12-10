@@ -95,7 +95,7 @@ export async function runPipeline(input: RunInput, emit: Emit = () => {}): Promi
   // ---------- 7. Explain top leads ----------
   const explanations: Record<string, Explanation> = {};
   await stage("Explain", async () => {
-    const top = ranked.leads.slice(0, 10);
+    const top = ranked.leads.slice(0, 6);
     await mapLimit(top, 3, async (l) => {
       const c = companies.find((x) => x.key === l.companyKey)!;
       try {
@@ -225,8 +225,8 @@ async function discover(
   const byUrl = new Map<string, RawEvent>();
   for (const e of results.flat()) if (!byUrl.has(e.url)) byUrl.set(e.url, e);
   const all = [...byUrl.values()].sort((a, b) => Date.parse(b.publishedAt!) - Date.parse(a.publishedAt!));
-  if (all.length > 150) say("discover", `Capped ${all.length} events to the 150 most recent to bound LLM cost and time`);
-  return all.slice(0, 150);
+  if (all.length > 100) say("discover", `Capped ${all.length} events to the 100 most recent to fit the run time limit`);
+  return all.slice(0, 100);
 }
 
 function upsertStatus(arr: SourceStatus[], s: SourceStatus) {
@@ -240,10 +240,10 @@ async function classifyAndResolve(raw: RawEvent[], profile: ProductProfile, say:
   const planStr = profile.signalPlan.filter((p) => p.enabled).map((p) => `${p.type} → ${p.problemIds.join(",")} (${p.rationale})`).join("; ");
   const problems = profile.problems.map((p) => `${p.id}: ${p.problem}`).join("; ");
   const batches: RawEvent[][] = [];
-  for (let i = 0; i < raw.length; i += 12) batches.push(raw.slice(i, i + 12));
+  for (let i = 0; i < raw.length; i += 20) batches.push(raw.slice(i, i + 20));
   const classified = (await mapLimit(batches, 2, async (b) => {
     try {
-      const r = await llmJson(ClassifySchema, "Event classification", classifyPrompt({ productSummary: `${profile.name}: ${profile.oneLiner}. Problems: ${problems}`, plan: planStr, events: b }), 4000);
+      const r = await llmJson(ClassifySchema, "Event classification", classifyPrompt({ productSummary: `${profile.name}: ${profile.oneLiner}. Problems: ${problems}`, plan: planStr, events: b }), 4000, "fast");
       return r.items;
     } catch (e) {
       say("classify", `A batch of ${b.length} events failed classification: ${(e as Error).message}`, "warn");
@@ -335,7 +335,7 @@ async function enrich(
   const prelim = companies
     .map((c) => ({ c, s: scoreCompany(c, events, profile, DEFAULT_WEIGHTS, asOf) }))
     .sort((a, b) => b.s.intent.raw - a.s.intent.raw);
-  const MAX = 28;
+  const MAX = 20;
   const already = companies.filter((c) => c.enrichedFrom.length);
   const todo = prelim.filter((x) => !x.c.enrichedFrom.length).slice(0, Math.max(0, MAX - already.length)).map((x) => x.c);
   const skipped = prelim.filter((x) => !x.c.enrichedFrom.length).slice(Math.max(0, MAX - already.length));
@@ -374,7 +374,7 @@ async function enrich(
         dims: profile.rubric.dimensions.filter((d) => d.kind !== "size").map((d) => ({ id: d.id, question: d.question })),
         bands: profile.rubric.bands.map((b) => ({ id: b.id, description: b.description })),
         companies: g.map((c) => ({ key: c.key, name: c.name, domain: c.domain, homepage: homepages.get(c.key), eventTitles: events.filter((e) => e.companyKey === c.key).map((e) => e.title) })),
-      }), 4000);
+      }), 4000, "fast");
       for (const x of r.companies) {
         const c = g.find((y) => y.key === x.key);
         if (!c) continue;

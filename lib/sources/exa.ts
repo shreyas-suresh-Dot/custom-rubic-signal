@@ -28,7 +28,7 @@ export const exa: SourceAdapter = {
     const events: RawEvent[] = [];
     const errors: string[] = [];
     let calls = 0;
-    for (const q of queries.slice(0, 10)) {
+    await Promise.all(queries.slice(0, 10).map(async (q) => {
       try {
         calls++;
         const r = await http<{ results: R[] }>("https://api.exa.ai/search", {
@@ -60,7 +60,7 @@ export const exa: SourceAdapter = {
       } catch (e) {
         errors.push(`${q.q}: ${(e as Error).message}`);
       }
-    }
+    }));
     return { events, calls, errors };
   },
 };

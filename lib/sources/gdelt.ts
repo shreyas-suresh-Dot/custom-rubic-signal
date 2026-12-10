@@ -37,14 +37,14 @@ export const gdelt: SourceAdapter = {
     const errors: string[] = [];
     let calls = 0;
     const from = new Date(Math.max(ctx.from.getTime(), ctx.to.getTime() - 89 * 86_400_000));
-    for (const q of queries.filter((x) => x.kind === "news").slice(0, 4)) {
+    for (const q of queries.filter((x) => x.kind === "news").slice(0, 2)) {
       const words = q.q.replace(/["()]/g, " ").split(/\s+/).filter((w) => w.length >= 3);
       if (!words.length) continue;
       const query = `${/["()]/.test(q.q) ? q.q : words.join(" ")} sourcelang:english`;
       const url = `https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(query)}&mode=artlist&format=json&maxrecords=${Math.min(75, ctx.maxPerQuery * 3)}&sort=datedesc&startdatetime=${gdeltDate(from)}&enddatetime=${gdeltDate(new Date(ctx.to.getTime() + 86_399_000))}`;
       try {
         calls++;
-        const r = await http<{ articles?: Art[] }>(url, { timeoutMs: 12000 });
+        const r = await http<{ articles?: Art[] }>(url, { timeoutMs: 10000 });
         for (const a of r.articles ?? []) {
           const published = parseSeen(a.seendate);
           if (!inWindow(published, ctx)) continue;

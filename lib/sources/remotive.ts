@@ -29,7 +29,7 @@ export const remotive: SourceAdapter = {
     const events: RawEvent[] = [];
     const errors: string[] = [];
     let calls = 0;
-    for (const q of queries.filter((x) => x.kind === "jobs").slice(0, 6)) {
+    await Promise.all(queries.filter((x) => x.kind === "jobs").slice(0, 6).map(async (q) => {
       try {
         calls++;
         const r = await http<{ jobs: Job[] }>(`https://remotive.com/api/remote-jobs?search=${encodeURIComponent(q.q)}&limit=${ctx.maxPerQuery * 2}`);
@@ -51,7 +51,7 @@ export const remotive: SourceAdapter = {
       } catch (e) {
         errors.push(`${q.q}: ${(e as Error).message}`);
       }
-    }
+    }));
     return { events, calls, errors };
   },
 };

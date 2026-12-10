@@ -33,7 +33,7 @@ export const hn: SourceAdapter = {
     let calls = 0;
     const from = Math.floor(ctx.from.getTime() / 1000);
     const to = Math.floor(ctx.to.getTime() / 1000) + 86400;
-    for (const q of queries) {
+    await Promise.all(queries.map(async (q) => {
       const tags = q.kind === "jobs" ? "comment" : q.kind === "news" ? "story" : "(story,comment)";
       const query = q.kind === "news" ? q.q : q.q;
       const url = `https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(query)}&tags=${encodeURIComponent(tags)}&numericFilters=${encodeURIComponent(`created_at_i>${from},created_at_i<${to}`)}&hitsPerPage=${Math.min(50, ctx.maxPerQuery * 2)}`;
@@ -63,7 +63,7 @@ export const hn: SourceAdapter = {
       } catch (e) {
         errors.push(`${q.q}: ${(e as Error).message}`);
       }
-    }
+    }));
     return { events, calls, errors };
   },
 };
