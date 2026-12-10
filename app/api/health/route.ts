@@ -39,7 +39,6 @@ export async function GET(req: Request) {
   await Promise.all([
     probe("hn", "https://hn.algolia.com/api/v1/search?query=test&hitsPerPage=1"),
     probe("remotive", "https://remotive.com/api/remote-jobs?search=sales&limit=1"),
-    probe("gdelt", "https://api.gdeltproject.org/api/v2/doc/doc?query=funding%20sourcelang:english&mode=artlist&format=json&maxrecords=1"),
   ]);
   return Response.json(out);
 }

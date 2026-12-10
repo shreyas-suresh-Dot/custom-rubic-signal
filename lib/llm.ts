@@ -122,7 +122,7 @@ async function completeWith(p: Provider, model: string, system: string, user: st
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: "user", parts: [{ text: user }] }],
-        generationConfig: { temperature: 0, maxOutputTokens: Math.max(maxTokens, 1024), responseMimeType: "application/json" },
+        generationConfig: { temperature: 0, maxOutputTokens: Math.max(maxTokens * 4, 16000), responseMimeType: "application/json" }, // thinking tokens share this budget
       }),
     });
     if (!res.ok) throw new Error(`gemini ${res.status}: ${(await res.text()).slice(0, 300)}`);

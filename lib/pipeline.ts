@@ -225,8 +225,8 @@ async function discover(
   const byUrl = new Map<string, RawEvent>();
   for (const e of results.flat()) if (!byUrl.has(e.url)) byUrl.set(e.url, e);
   const all = [...byUrl.values()].sort((a, b) => Date.parse(b.publishedAt!) - Date.parse(a.publishedAt!));
-  if (all.length > 220) say("discover", `Capped ${all.length} events to the 220 most recent to bound LLM cost`);
-  return all.slice(0, 220);
+  if (all.length > 150) say("discover", `Capped ${all.length} events to the 150 most recent to bound LLM cost and time`);
+  return all.slice(0, 150);
 }
 
 function upsertStatus(arr: SourceStatus[], s: SourceStatus) {
@@ -240,8 +240,8 @@ async function classifyAndResolve(raw: RawEvent[], profile: ProductProfile, say:
   const planStr = profile.signalPlan.filter((p) => p.enabled).map((p) => `${p.type} → ${p.problemIds.join(",")} (${p.rationale})`).join("; ");
   const problems = profile.problems.map((p) => `${p.id}: ${p.problem}`).join("; ");
   const batches: RawEvent[][] = [];
-  for (let i = 0; i < raw.length; i += 22) batches.push(raw.slice(i, i + 22));
-  const classified = (await mapLimit(batches, 3, async (b) => {
+  for (let i = 0; i < raw.length; i += 12) batches.push(raw.slice(i, i + 12));
+  const classified = (await mapLimit(batches, 2, async (b) => {
     try {
       const r = await llmJson(ClassifySchema, "Event classification", classifyPrompt({ productSummary: `${profile.name}: ${profile.oneLiner}. Problems: ${problems}`, plan: planStr, events: b }), 4000);
       return r.items;
@@ -460,7 +460,8 @@ async function enrich(
     const { gdelt } = await import("./sources/gdelt");
     const to = new Date(asOf);
     const ctx = { from: new Date(to.getTime() - 90 * DAY), to, maxPerQuery: 5 };
-    const neg = await gdelt.search(top.map((c) => ({ kind: "news" as const, q: `"${c.name}" (layoffs OR "hiring freeze" OR acquired OR "shuts down")` })), ctx);
+    const names = top.map((c) => `"${c.name.replace(/"/g, "")}"`).filter((n) => n.length > 5);
+    const neg = names.length ? await gdelt.search([{ kind: "news" as const, q: `(${names.join(" OR ")}) (layoffs OR "hiring freeze" OR acquired OR "shuts down")` }], { ...ctx, maxPerQuery: 25 }) : { events: [], calls: 0, errors: [] };
     if (neg.events.length) {
       const r = await classifyAndResolve(neg.events, profile, say);
       let n = 0;
