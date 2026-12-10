@@ -251,3 +251,22 @@ describe("LLM output parsing", () => {
     expect(r.companies.map((c) => c.sizeEstimate)).toEqual([126, 80, 1200, null]);
   });
 });
+
+describe("lenient model output", () => {
+  it("maps invented rubric kinds and verdicts instead of failing", async () => {
+    const { UnderstandSchema, EnrichSchema } = await import("@/lib/prompts");
+    const base = {
+      name: "X", oneLiner: "y", problems: [{ id: "p1", problem: "a", whoFeelsIt: "b" }], buyerRoles: [], icp: { industries: [], regions: [], buyerTitles: [] },
+      icpWarnings: [], poorFitSigns: [], competitors: [],
+      signalPlan: [{ type: "role_hiring", problemIds: ["p1"], relevance: 90, rationale: "r", queries: { jobs: [], news: [], discussions: [] } }, { type: "made_up", problemIds: [], relevance: 0.5, rationale: "r", queries: { jobs: [], news: [], discussions: [] } }],
+      rubric: { dimensions: [{ label: "Industry vertical", kind: "categorical", points: "30", question: "?" }, { label: "Employee count", kind: "numeric", points: 20, question: "?" }, { label: "Uses Salesforce", kind: "boolean", points: 30, question: "?" }],
+        bands: [{ label: "A", description: "a" }], components: { fit: "0.4", intent: 0.45, timing: 0.15 }, rationale: "r" },
+    };
+    const r = UnderstandSchema.parse(base);
+    expect(r.rubric.dimensions.map((d) => d.kind)).toEqual(["industry", "size", "custom"]);
+    expect(r.signalPlan[0].relevance).toBe(0.9);
+    expect(r.signalPlan[1].type).toBeNull();
+    const e = EnrichSchema.parse({ companies: [{ key: "k", matches: { a: { verdict: "Yes" }, b: { verdict: "partially" }, c: { verdict: "n/a" } } }] });
+    expect(Object.values(e.companies[0].matches).map((m) => m.verdict)).toEqual(["yes", "partial", "unknown"]);
+  });
+});

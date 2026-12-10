@@ -195,8 +195,9 @@ async function understand(input: RunInput, say: (s: string, m: string, l?: LogEn
 
   const seen = new Set<SignalTypeId>();
   const signalPlan = out.signalPlan
-    .filter((p) => SIGNAL_BY_ID[p.type]?.polarity === 1 && !seen.has(p.type) && seen.add(p.type))
+    .filter((p): p is typeof p & { type: SignalTypeId } => p.type != null && SIGNAL_BY_ID[p.type]?.polarity === 1 && !seen.has(p.type) && Boolean(seen.add(p.type)))
     .map((p) => ({ ...p, halfLifeDays: SIGNAL_BY_ID[p.type].halfLifeDays, enabled: true }));
+  if (!signalPlan.length) throw new Error("The model returned no usable signal types; please run again.");
   const docIds = new Set(ctx.docs.map((d) => d.id));
 
   return {

@@ -2,7 +2,12 @@
 import { z } from "zod";
 import { SIGNAL_IDS, SIGNAL_LIBRARY } from "./signals";
 
-const verdict = z.enum(["yes", "partial", "no", "unknown"]);
+// Lenient enums: smaller models sometimes invent labels; map them instead of failing the run.
+const verdict = z.string().transform((v): "yes" | "partial" | "no" | "unknown" => {
+  const x = v.toLowerCase().trim();
+  return x === "yes" || x === "true" || x === "match" ? "yes" : x.startsWith("partial") || x === "maybe" ? "partial" : x === "no" || x === "false" ? "no" : "unknown";
+});
+const signalType = z.string().transform((v) => (SIGNAL_IDS as readonly string[]).includes(v.trim()) ? (v.trim() as (typeof SIGNAL_IDS)[number]) : null);
 // numbers may come back as text ("51-200", "~80 employees", "1,200"): take the midpoint of a range, else the first number
 const nnum = z.union([z.number(), z.string(), z.null()]).optional().transform((v) => {
   if (v == null) return null;
@@ -31,9 +36,9 @@ export const UnderstandSchema = z.object({
   signalPlan: z
     .array(
       z.object({
-        type: z.enum(SIGNAL_IDS),
+        type: signalType,
         problemIds: strArr,
-        relevance: z.number().min(0).max(1),
+        relevance: z.coerce.number().transform((n) => Math.max(0, Math.min(1, n > 1 ? n / 100 : n))),
         rationale: z.string(),
         queries: z.object({ jobs: strArr, news: strArr, discussions: strArr }),
       }),
@@ -42,14 +47,21 @@ export const UnderstandSchema = z.object({
   poorFitSigns: strArr,
   competitors: strArr,
   rubric: z.object({
-    dimensions: z.array(z.object({ label: z.string(), kind: z.enum(["industry", "size", "region", "custom", "poor_fit"]), points: z.number(), question: z.string() })).min(3).max(8),
+    dimensions: z.array(z.object({ label: z.string(), kind: z.string().default("custom"), points: z.coerce.number(), question: z.string().default("") }))
+      .min(3).max(8)
+      .transform((ds) => ds.map((d) => {
+        const k = d.kind.toLowerCase(), l = d.label.toLowerCase();
+        const kind = (["industry", "size", "region", "custom", "poor_fit"] as const).find((x) => x === k)
+          ?? (/poor|fit sign|disqual|exclu/.test(l) ? "poor_fit" : /industr|vertical|sector|segment/.test(l) ? "industry" : /size|headcount|employee/.test(l) ? "size" : /region|geo|countr|location/.test(l) ? "region" : "custom");
+        return { ...d, kind, question: d.question || d.label };
+      })),
     bands: z.array(z.object({
       label: z.string(), description: z.string(),
-      signalMultipliers: z.record(z.string(), z.number()).default({}),
-      dimensionMultipliers: z.record(z.string(), z.number()).default({}),
+      signalMultipliers: z.record(z.string(), z.coerce.number()).default({}),
+      dimensionMultipliers: z.record(z.string(), z.coerce.number()).default({}),
       rationale: z.string().default(""),
     })).min(1).max(5),
-    components: z.object({ fit: z.number(), intent: z.number(), timing: z.number() }),
+    components: z.object({ fit: z.coerce.number(), intent: z.coerce.number(), timing: z.coerce.number() }),
     rationale: z.string(),
   }),
 });
@@ -102,7 +114,7 @@ export const ClassifySchema = z.object({
       relevant: z.boolean(),
       company: z.string().nullable().optional(),
       domain: z.string().nullable().optional(),
-      signalType: z.enum(SIGNAL_IDS).nullable().optional(),
+      signalType: signalType.nullable().optional(),
       problemId: z.string().nullable().optional(),
       reason: z.string().default(""),
       staffingAgency: z.boolean().default(false),
