@@ -227,7 +227,9 @@ describe("LLM output parsing", () => {
     const { extractJson } = await import("@/lib/llm");
     expect(extractJson('{"a":1,"b":"x}y"}\n{"c":2} trailing')).toEqual({ a: 1, b: "x}y" });
     expect(extractJson('```json\n[1,2]\n```')).toEqual([1, 2]);
-    expect(() => extractJson('{"a":[1,2')).toThrow(/cut off/);
+    expect(extractJson('{"a":[1,2')).toEqual({ a: [1, 2] }); // repaired
+    expect(extractJson('{"a":[1,2,],}')).toEqual({ a: [1, 2] });
+    expect(extractJson('{"a":[{"x":1} {"x":2}]}')).toEqual({ a: [{ x: 1 }, { x: 2 }] });
   });
   it("coerces sizes written as text", async () => {
     const { EnrichSchema } = await import("@/lib/prompts");

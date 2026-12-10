@@ -1,5 +1,6 @@
 // Provider-agnostic LLM client returning validated JSON.
 // LLM_PROVIDER = anthropic | openai | gateway (Vercel AI Gateway) | openai-compatible (set OPENAI_BASE_URL)
+import { jsonrepair } from "jsonrepair";
 import { z } from "zod";
 
 type Provider = "anthropic" | "gemini" | "openai" | "gateway";
@@ -159,6 +160,14 @@ async function completeWith(p: Provider, model: string, system: string, user: st
   return j.choices[0]?.message?.content ?? "";
 }
 
+function parseLoose(t: string): unknown {
+  try {
+    return JSON.parse(t);
+  } catch {
+    return JSON.parse(jsonrepair(t)); // trailing commas, missing commas, unescaped quotes…
+  }
+}
+
 /** Take the first complete JSON value in the text (models sometimes add text or a second object after it). */
 export function extractJson(s: string): unknown {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(s);
@@ -178,10 +187,15 @@ export function extractJson(s: string): unknown {
     else if (ch === "{" || ch === "[") depth++;
     else if (ch === "}" || ch === "]") {
       depth--;
-      if (depth === 0) return JSON.parse(body.slice(start, i + 1));
+      if (depth === 0) return parseLoose(body.slice(start, i + 1));
     }
   }
-  throw new Error("Model output JSON was cut off");
+  // cut off mid-way: repair closes open strings, arrays and objects
+  try {
+    return JSON.parse(jsonrepair(body.slice(start)));
+  } catch {
+    throw new Error("Model output JSON was cut off");
+  }
 }
 
 const SYSTEM_BASE =
@@ -192,7 +206,7 @@ const SYSTEM_BASE =
 export async function llmJson<S extends z.ZodTypeAny>(schema: S, task: string, user: string, maxTokens = 4000, tier: "smart" | "fast" = "smart"): Promise<z.output<S>> {
   const system = `${SYSTEM_BASE}\n\nTask: ${task}`;
   let lastErr = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     const prompt = attempt === 0 ? user : `${user}\n\nYour previous reply was invalid: ${lastErr}\nReturn corrected JSON only.`;
     const out = await complete(system, prompt, maxTokens, tier);
     try {
