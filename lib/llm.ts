@@ -42,7 +42,7 @@ function routes(tier: "smart" | "fast" = "smart"): Route[] {
     out.push({ p, model: DEFAULT_MODEL[p] });
     if (p === "gateway") out.push({ p, model: process.env.GATEWAY_FALLBACK_MODEL || "google/gemini-3-flash" });
     // Gemini retires older models for new keys; fall through newer ones (a 404 costs ~100ms)
-    if (p === "gemini" && !process.env.GEMINI_MODEL) for (const m of ["gemini-3-flash", "gemini-3.5-flash-lite"]) out.push({ p, model: m });
+    if (p === "gemini" && !process.env.GEMINI_MODEL) for (const m of ["gemini-3.5-flash-lite"]) out.push({ p, model: m });
   }
   // bulk steps (classify, enrich) try the fast, higher-rate-limit model first
   if (tier === "fast") {

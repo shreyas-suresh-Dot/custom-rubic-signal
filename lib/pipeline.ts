@@ -15,6 +15,9 @@ import type {
 } from "./types";
 
 const DAY = 86_400_000;
+const RUN_BUDGET_MS = Number(process.env.RUN_BUDGET_MS || 230_000); // leave headroom under Vercel's 300s limit
+let runStarted = Date.now();
+const timeLeft = () => RUN_BUDGET_MS - (Date.now() - runStarted);
 const runCache = new Map<string, RunResult>();
 
 type Emit = (m: StreamMsg) => void;
@@ -29,6 +32,7 @@ export async function runPipeline(input: RunInput, emit: Emit = () => {}): Promi
   if (!llmConfigured()) throw new Error("No LLM key configured. Set ANTHROPIC_API_KEY and/or GEMINI_API_KEY (see README), or use the sample run.");
   resetLlmBudget();
   const t0 = Date.now();
+  runStarted = t0;
   const log: LogEntry[] = [];
   const say = (stage: string, msg: string, level: LogEntry["level"] = "info") => {
     const entry = { t: new Date().toISOString(), stage, level, msg };
@@ -76,7 +80,7 @@ export async function runPipeline(input: RunInput, emit: Emit = () => {}): Promi
     widening.push(`Step 1: relaxed ICP industry/size filters (only ${ranked.leads.length < minLeads ? "still " : ""}${ranked.leads.length} leads with strict ICP).`);
     say("widen", widening[widening.length - 1], "warn");
   }
-  if (ranked.leads.length < minLeads && windowDays < 180) {
+  if (ranked.leads.length < minLeads && windowDays < 180 && timeLeft() > 150_000) {
     const wider = Math.min(180, windowDays * 2);
     widening.push(`Step 2: widened the signal window from ${windowDays} to ${wider} days and searched again.`);
     say("widen", widening[widening.length - 1], "warn");
@@ -95,15 +99,17 @@ export async function runPipeline(input: RunInput, emit: Emit = () => {}): Promi
   // ---------- 7. Explain top leads ----------
   const explanations: Record<string, Explanation> = {};
   await stage("Explain", async () => {
-    const top = ranked.leads.slice(0, 6);
-    await mapLimit(top, 3, async (l) => {
-      const c = companies.find((x) => x.key === l.companyKey)!;
+    const top = ranked.leads.slice(0, 5);
+    const pack = top.map((l) => ({ l, c: companies.find((x) => x.key === l.companyKey)!, ev: events.filter((e) => e.companyKey === l.companyKey) }));
+    if (timeLeft() > 35_000) {
       try {
-        explanations[c.key] = await explainLead(profile, c, events.filter((e) => e.companyKey === c.key), l.score);
+        const many = await explainMany(profile, pack.map((x) => ({ company: x.c, events: x.ev, score: x.l.score })));
+        Object.assign(explanations, many);
       } catch (e) {
-        say("explain", `${c.name}: ${(e as Error).message}`, "warn");
+        say("explain", `AI explanations failed (${(e as Error).message.slice(0, 160)}); using evidence-only explanations`, "warn");
       }
-    });
+    } else say("explain", "Time limit near: using evidence-only explanations", "warn");
+    for (const x of pack) if (!explanations[x.c.key]) explanations[x.c.key] = templateExplanation(profile, x.c, x.ev, x.l.score);
     return top.length;
   }, (n) => `${n} leads explained`);
 
@@ -236,20 +242,51 @@ function upsertStatus(arr: SourceStatus[], s: SourceStatus) {
 }
 
 // ======================================================================
+type Classified = { id: string; relevant: boolean; company?: string | null; domain?: string | null; signalType?: SignalTypeId | null; problemId?: string | null; reason: string; staffingAgency: boolean };
+
+const STAFFING = /\b(staffing|recruit(ing|ment|er)s?|talent (partners|solutions)|headhunt|placement agency|on behalf of (our|a) client)\b/i;
+
+/** Job posts from job boards already name the employer and the role: classify them by rule, no AI call needed. */
+function classifyJobByRule(e: RawEvent, profile: ProductProfile): Classified | null {
+  if (!["remotive", "remoteok", "ats"].includes(e.source) && !(e.source === "hn" && e.query.startsWith("jobs:"))) return null;
+  const company = e.companyHint?.replace(/\s*\(.*?\)\s*/g, " ").trim();
+  if (!company || company.length < 2) return { id: e.id, relevant: false, reason: "no employer name", staffingAgency: false };
+  const plan = profile.signalPlan.filter((p) => p.enabled);
+  const hay = `${e.title} ${e.snippet}`.toLowerCase();
+  const competitorHit = profile.icp.competitors.find((c) => c.length > 2 && hay.includes(c.toLowerCase()));
+  const toolPlan = plan.find((p) => p.type === "tool_pain_hiring");
+  const rolePlan = plan.find((p) => p.type === "role_hiring") ?? toolPlan;
+  if (!rolePlan) return null;
+  const type: SignalTypeId = competitorHit && toolPlan ? "tool_pain_hiring" : rolePlan.type;
+  const query = e.query.replace(/^jobs:\s*/, "");
+  return {
+    id: e.id, relevant: true, company, domain: null, signalType: type, problemId: (type === "tool_pain_hiring" ? toolPlan : rolePlan)?.problemIds[0] ?? null,
+    reason: competitorHit ? `Job post mentions ${competitorHit}, which suggests the team already works on this problem.` : `Open "${query}" role suggests the team this product serves is growing.`,
+    staffingAgency: STAFFING.test(`${company} ${e.snippet.slice(0, 300)}`),
+  };
+}
+
 async function classifyAndResolve(raw: RawEvent[], profile: ProductProfile, say: (s: string, m: string, l?: LogEntry["level"]) => void) {
   const planStr = profile.signalPlan.filter((p) => p.enabled).map((p) => `${p.type} → ${p.problemIds.join(",")} (${p.rationale})`).join("; ");
   const problems = profile.problems.map((p) => `${p.id}: ${p.problem}`).join("; ");
-  const batches: RawEvent[][] = [];
-  for (let i = 0; i < raw.length; i += 20) batches.push(raw.slice(i, i + 20));
-  const classified = (await mapLimit(batches, 2, async (b) => {
+  const classified: Classified[] = [];
+  const needAi: RawEvent[] = [];
+  for (const e of raw) {
+    const r = classifyJobByRule(e, profile);
+    if (r) classified.push(r);
+    else needAi.push(e);
+  }
+  say("classify", `${classified.length} job posts classified by rule; ${needAi.length} news/discussion items need AI`);
+  // one AI call for the most recent non-job items (news, announcements, discussions)
+  const batch = needAi.slice(0, 40);
+  if (batch.length && timeLeft() > 60_000) {
     try {
-      const r = await llmJson(ClassifySchema, "Event classification", classifyPrompt({ productSummary: `${profile.name}: ${profile.oneLiner}. Problems: ${problems}`, plan: planStr, events: b }), 4000, "fast");
-      return r.items;
+      const r = await llmJson(ClassifySchema, "Event classification", classifyPrompt({ productSummary: `${profile.name}: ${profile.oneLiner}. Problems: ${problems}`, plan: planStr, events: batch }), 6000, "fast");
+      classified.push(...(r.items as Classified[]));
     } catch (e) {
-      say("classify", `A batch of ${b.length} events failed classification: ${(e as Error).message}`, "warn");
-      return [];
+      say("classify", `News classification failed (${(e as Error).message.slice(0, 160)}); continuing with job signals only`, "warn");
     }
-  })).flat();
+  } else if (batch.length) say("classify", "Skipped news classification to stay inside the time limit", "warn");
 
   const rawById = new Map(raw.map((e) => [e.id, e]));
   const companies = new Map<string, Company>();
@@ -335,7 +372,7 @@ async function enrich(
   const prelim = companies
     .map((c) => ({ c, s: scoreCompany(c, events, profile, DEFAULT_WEIGHTS, asOf) }))
     .sort((a, b) => b.s.intent.raw - a.s.intent.raw);
-  const MAX = 20;
+  const MAX = 12;
   const already = companies.filter((c) => c.enrichedFrom.length);
   const todo = prelim.filter((x) => !x.c.enrichedFrom.length).slice(0, Math.max(0, MAX - already.length)).map((x) => x.c);
   const skipped = prelim.filter((x) => !x.c.enrichedFrom.length).slice(Math.max(0, MAX - already.length));
@@ -365,7 +402,8 @@ async function enrich(
 
   // LLM profile + ICP judgement, 6 per call
   const groups: Company[][] = [];
-  for (let i = 0; i < todo.length; i += 6) groups.push(todo.slice(i, i + 6));
+  if (timeLeft() > 50_000) for (let i = 0; i < todo.length; i += 12) groups.push(todo.slice(i, i + 12));
+  else say("enrich", "Skipped AI enrichment to stay inside the time limit; fit uses neutral priors", "warn");
   const icpStr = JSON.stringify({ industries: profile.icp.industries, sizeMin: profile.icp.sizeMin, sizeMax: profile.icp.sizeMax, regions: profile.icp.regions });
   await mapLimit(groups, 3, async (g) => {
     try {
@@ -374,7 +412,7 @@ async function enrich(
         dims: profile.rubric.dimensions.filter((d) => d.kind !== "size").map((d) => ({ id: d.id, question: d.question })),
         bands: profile.rubric.bands.map((b) => ({ id: b.id, description: b.description })),
         companies: g.map((c) => ({ key: c.key, name: c.name, domain: c.domain, homepage: homepages.get(c.key), eventTitles: events.filter((e) => e.companyKey === c.key).map((e) => e.title) })),
-      }), 4000, "fast");
+      }), 6000, "fast");
       for (const x of r.companies) {
         const c = g.find((y) => y.key === x.key);
         if (!c) continue;
@@ -455,7 +493,7 @@ async function enrich(
   }
 
   // Negative-signal check for the strongest candidates
-  if (wanted.has("gdelt")) {
+  if (wanted.has("gdelt") && timeLeft() > 90_000) {
     const top = merged.filter((c) => todo.includes(c)).slice(0, 12);
     const { gdelt } = await import("./sources/gdelt");
     const to = new Date(asOf);
@@ -495,4 +533,53 @@ export async function explainLead(profile: ProductProfile, c: Company, events: S
   const evidence = out.evidence.filter((x) => ids.has(x.eventId));
   const linted = lintAll({ ...out, evidence });
   return { ...linted.value, lintFlags: linted.flags };
+}
+
+
+/** One AI call that explains several leads at once (keeps free-tier runs inside the rate limit). */
+export async function explainMany(profile: ProductProfile, items: { company: Company; events: SignalEvent[]; score: ScoreBreakdown }[]): Promise<Record<string, Explanation>> {
+  if (!items.length) return {};
+  const { z } = await import("zod");
+  const schema = z.object({ leads: z.array(ExplainSchema.extend({ key: z.string() })) });
+  const blocks = items.map(({ company: c, events, score: s }) => {
+    const top = [...events].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)).slice(0, 5);
+    return `### key=${c.key}\n${explainPrompt({
+      product: `${profile.name}: ${profile.oneLiner}`, problems: "", company: `${c.name}${c.domain ? ` (${c.domain})` : ""}. ${c.description ?? ""} Industry: ${c.industry ?? "unknown"}. Size: ${c.sizeEstimate ?? "unknown"}. Region: ${c.region ?? "unknown"}.`,
+      score: `total ${s.total}, fit ${s.fit.score}, intent ${s.intent.score}, timing ${s.timing.score}`,
+      events: top.map((e) => ({ id: e.id, date: e.publishedAt.slice(0, 10), type: SIGNAL_BY_ID[e.type].label, title: e.title, url: e.url, reason: e.relevanceReason })),
+    }).split("EVENTS (the only evidence you may cite):")[1]?.split("Rules:")[0] ?? ""}`;
+  });
+  const prompt = `Explain each lead below for this product and write an outreach angle.\n\nPRODUCT: ${profile.name}: ${profile.oneLiner}\nPROBLEMS: ${profile.problems.map((p) => `${p.id}: ${p.problem}`).join("; ")}\n\n${items.map((x, i) => `LEAD ${i + 1}: ${x.company.name}${x.company.domain ? ` (${x.company.domain})` : ""}, score ${x.score.total}\n${blocks[i]}`).join("\n")}\n\nRules: evidence = facts from that lead's events only, each with its eventId and date; inferences hedged ("suggests", "may"); never claim confirmed intent; angle ties one event to one problem; buyerRole is a role, not a person; draft max 90 words, references the public event, ends with a low-pressure question.\n\nReturn {"leads":[{"key","whyFit":[],"whyNow":[],"evidence":[{"text","eventId"}],"inferences":[],"angle","buyerRole","draft":{"subject","body"}}]} with one entry per lead key.`;
+  const out = await llmJson(schema, "Lead explanations", prompt, 8000);
+  const res: Record<string, Explanation> = {};
+  for (const x of out.leads) {
+    const item = items.find((i) => i.company.key === x.key);
+    if (!item) continue;
+    const ids = new Set(item.events.map((e) => e.id));
+    const { key: _k, ...rest } = x;
+    const linted = lintAll({ ...rest, evidence: rest.evidence.filter((e) => ids.has(e.eventId)) });
+    res[x.key] = { ...linted.value, lintFlags: linted.flags };
+  }
+  return res;
+}
+
+/** Evidence-only explanation, built without AI, used when the AI step fails or time runs short. */
+export function templateExplanation(profile: ProductProfile, c: Company, events: SignalEvent[], s: ScoreBreakdown): Explanation {
+  const evs = [...events].filter((e) => e.polarity === 1).sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)).slice(0, 4);
+  const fresh = evs[0];
+  const problem = profile.problems.find((p) => p.id === fresh?.problemId) ?? profile.problems[0];
+  const fits = s.fit.parts.filter((p) => p.known && p.points >= p.max * 0.5).map((p) => `${p.dim}: ${p.note}`);
+  return {
+    whyFit: fits.length ? fits.slice(0, 3) : ["Fit is mostly unverified; dimensions without evidence use a neutral prior."],
+    whyNow: evs.slice(0, 3).map((e) => `${SIGNAL_BY_ID[e.type].label} on ${e.publishedAt.slice(0, 10)}.`),
+    evidence: evs.map((e) => ({ text: `${e.publishedAt.slice(0, 10)}: ${e.title}`, eventId: e.id })),
+    inferences: [evs[0]?.relevanceReason || "These signals may indicate the problem the product solves.", `This suggests ${c.name} may be facing: ${problem?.problem ?? "the product's core problem"}.`],
+    angle: fresh ? `Reference the ${SIGNAL_BY_ID[fresh.type].label.toLowerCase()} (${fresh.publishedAt.slice(0, 10)}) and how teams handle "${problem?.problem ?? "this"}" at that stage.` : "Open with the product's core problem.",
+    buyerRole: profile.buyerRoles[0] ?? profile.icp.buyerTitles[0] ?? "Head of the relevant team",
+    draft: {
+      subject: `${c.name}: ${fresh ? SIGNAL_BY_ID[fresh.type].label.toLowerCase() : "a quick question"}`,
+      body: `Hi, I noticed ${fresh ? `"${fresh.title}" (${fresh.publishedAt.slice(0, 10)})` : "your team's recent activity"}. Teams at that stage often run into ${problem?.problem.toLowerCase() ?? "this problem"}. ${profile.name} helps with exactly that. Would a short look be useful, or is the timing off?`,
+    },
+    lintFlags: ["evidence-only (no AI)"],
+  };
 }
