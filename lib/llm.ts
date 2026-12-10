@@ -42,7 +42,7 @@ function routes(tier: "smart" | "fast" = "smart"): Route[] {
     out.push({ p, model: DEFAULT_MODEL[p] });
     if (p === "gateway") out.push({ p, model: process.env.GATEWAY_FALLBACK_MODEL || "google/gemini-3-flash" });
     // Gemini retires older models for new keys; fall through newer ones (a 404 costs ~100ms)
-    if (p === "gemini" && !process.env.GEMINI_MODEL) for (const m of ["gemini-3.5-flash-lite"]) out.push({ p, model: m });
+    if (p === "gemini" && !process.env.GEMINI_MODEL) for (const m of ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"]) out.push({ p, model: m });
   }
   // bulk steps (classify, enrich) try the fast, higher-rate-limit model first
   if (tier === "fast") {
@@ -62,6 +62,7 @@ const DEFAULT_MODEL: Record<Provider, string> = {
 
 let fallbacks = 0;
 const deadModels = new Set<string>();
+const cooling = new Map<string, number>(); // model → time its quota cool-down ends
 export function llmFallbackCount() {
   return fallbacks;
 }
@@ -83,27 +84,34 @@ async function complete(system: string, user: string, maxTokens: number, tier: "
   if (!list.length) throw new Error("No LLM key configured");
   let last: Error | null = null;
   const errs: string[] = [];
-  for (let i = 0; i < list.length; i++) {
-    if (deadModels.has(`${list[i].p}/${list[i].model}`)) continue;
-    try {
-      // free tiers rate-limit by the minute: wait and retry up to 3 times on 429/503
-      for (let attempt = 0; ; attempt++) {
+  // Two passes: first skip models cooling down after a quota error; then wait once and retry the best one.
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < list.length; i++) {
+      const id = `${list[i].p}/${list[i].model}`;
+      if (deadModels.has(id)) continue;
+      if (pass === 0 && (cooling.get(id) ?? 0) > Date.now()) continue;
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
           return await completeWith(list[i].p, list[i].model, system, user, maxTokens);
         } catch (e) {
-          const m = (e as Error).message;
-          if (attempt >= 3 || !/\b(429|503|529)\b|RESOURCE_EXHAUSTED|overloaded/i.test(m)) throw e;
-          const wait = Number(/retry in ([\d.]+)s/i.exec(m)?.[1] ?? 0) * 1000 || 6000 * (attempt + 1);
-          console.warn(`[llm] ${list[i].p} rate-limited, retrying in ${Math.round(wait / 1000)}s`);
-          await new Promise((r) => setTimeout(r, Math.min(wait, 30000)));
+          last = e as Error;
+          const m = last.message;
+          console.error(`[llm] ${id} failed: ${m.slice(0, 200)}`);
+          if (/\b404\b/.test(m)) { deadModels.add(id); break; }
+          if (/\b429\b|RESOURCE_EXHAUSTED|quota/i.test(m)) { cooling.set(id, Date.now() + 60_000); errs.push(`${id}: quota`); break; } // move on now
+          if (/\b(503|529)\b|overloaded|UNAVAILABLE/i.test(m) && attempt === 0) { await new Promise((r) => setTimeout(r, 3000)); continue; }
+          errs.push(`${id}: ${m.replace(/\s+/g, " ").slice(0, 120)}`);
+          break;
         }
       }
-    } catch (e) {
-      last = e as Error;
-      if (/\b404\b/.test(last.message)) deadModels.add(`${list[i].p}/${list[i].model}`);
-      console.error(`[llm] ${list[i].p}/${list[i].model} failed: ${last.message.slice(0, 300)}`);
-      errs.push(`${list[i].p}: ${last.message.replace(/\s+/g, " ").slice(0, 160)}`);
       if (i + 1 < list.length) fallbacks++;
+    }
+    if (pass === 0) {
+      const soonest = Math.min(...list.map((r) => cooling.get(`${r.p}/${r.model}`) ?? Infinity));
+      if (!Number.isFinite(soonest)) break;
+      const wait = Math.min(20_000, Math.max(0, soonest - Date.now()));
+      console.warn(`[llm] all models busy or out of quota; waiting ${Math.round(wait / 1000)}s once`);
+      await new Promise((r) => setTimeout(r, wait));
     }
   }
   throw new Error(`All AI providers failed. ${errs.join(" | ")}`);
